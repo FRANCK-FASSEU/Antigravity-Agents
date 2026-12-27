@@ -5,17 +5,30 @@
  * 
  * Flow:
  * 1. Queries Notion database "Content Hub" (346fb75f-5244-8082-abd6-ca783b5c4666)
- * 2. Filters posts in "Validation" sorted by "Date de publication" ascending
+ * 2. Filters posts in "À Publier" sorted by "Date de publication" ascending
  * 3. Checks if the earliest post has scheduledDate <= Now
  * 4. Extracts post text and the exact verified visual (cover / media block)
  * 5. Uploads image to LinkedIn and publishes via UGC Posts API
- * 6. Updates Notion status to "Publié"
+ * 6. Updates Notion status to "Fait"
  */
 
 const COMPOSIO_MCP_URL = process.env.COMPOSIO_MCP_URL || "https://connect.composio.dev/mcp";
-const COMPOSIO_API_KEY = process.env.COMPOSIO_API_KEY || "ck_jiTcUhCw5ZhBFiAHumBE";
-const NOTION_DATABASE_ID = process.env.NOTION_DATABASE_ID || "346fb75f-5244-8082-abd6-ca783b5c4666";
-const LINKEDIN_AUTHOR_URN = process.env.LINKEDIN_AUTHOR_URN || "urn:li:person:E0byz8Kzyo";
+const COMPOSIO_API_KEY = process.env.COMPOSIO_API_KEY;
+const NOTION_DATABASE_ID = process.env.NOTION_DATABASE_ID;
+const LINKEDIN_AUTHOR_URN = process.env.LINKEDIN_AUTHOR_URN;
+
+if (!COMPOSIO_API_KEY) {
+  console.error("❌ Erreur : La variable d'environnement COMPOSIO_API_KEY est requise.");
+  process.exit(1);
+}
+if (!NOTION_DATABASE_ID) {
+  console.error("❌ Erreur : La variable d'environnement NOTION_DATABASE_ID est requise.");
+  process.exit(1);
+}
+if (!LINKEDIN_AUTHOR_URN) {
+  console.error("❌ Erreur : La variable d'environnement LINKEDIN_AUTHOR_URN est requise.");
+  process.exit(1);
+}
 
 const isDryRun = process.argv.includes("--dry-run");
 
@@ -87,7 +100,7 @@ async function getDuePostsFromNotion() {
     body: {
       filter: {
         property: "Statut",
-        status: { equals: "Validation" }
+        status: { equals: "À Publier" }
       },
       sorts: [
         { property: "Date de publication", direction: "ascending" }
@@ -97,7 +110,7 @@ async function getDuePostsFromNotion() {
   });
 
   const rawResults = result?.data?.data?.results || [];
-  console.log(`      Found ${rawResults.length} pending post(s) in "Validation".`);
+  console.log(`      Found ${rawResults.length} pending post(s) in "À Publier".`);
 
   const now = new Date();
   const duePosts = [];
@@ -277,7 +290,7 @@ async function publishPostToLinkedIn(post, assetUrn = null) {
 }
 
 async function updateNotionPageStatus(pageId) {
-  console.log(`[4/4] 📝 Updating Notion page status to "Publié"...`);
+  console.log(`[4/4] 📝 Updating Notion page status to "Fait"...`);
 
   await callComposioTool("COMPOSIO_PROXY_EXECUTE", {
     toolkit_slug: "notion",
@@ -289,13 +302,13 @@ async function updateNotionPageStatus(pageId) {
     body: {
       properties: {
         "Statut": {
-          status: { name: "Publié" }
+          status: { name: "Fait" }
         }
       }
     }
   });
 
-  console.log(`      ✅ Notion page marked as "Publié".`);
+  console.log(`      ✅ Notion page marked as "Fait".`);
 }
 
 async function run() {
@@ -324,7 +337,7 @@ async function run() {
     if (isDryRun) {
       console.log(`[DRY RUN] Would upload image: ${post.imageUrl}`);
       console.log(`[DRY RUN] Would publish to LinkedIn: "${post.title}"`);
-      console.log(`[DRY RUN] Would mark Notion page ${post.id} as "Publié"`);
+      console.log(`[DRY RUN] Would mark Notion page ${post.id} as "Fait"`);
       continue;
     }
 
