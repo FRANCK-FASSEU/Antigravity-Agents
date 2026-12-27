@@ -136,10 +136,15 @@ async function getDuePostsFromNotion() {
     const contentParts = props.Contenu?.rich_text || [];
     const content = contentParts.map(t => t.plain_text || "").join("").trim();
 
-    // Extract cover image
+    // Extract visual: prioritize "Image" (files) property, fallback to page cover
     let imageUrl = null;
-    if (page.cover?.external?.url) {
-      imageUrl = page.cover.external.url;
+    const imageFiles = props.Image?.files || [];
+    if (imageFiles.length > 0) {
+      const firstFile = imageFiles[0];
+      imageUrl = firstFile.external?.url || firstFile.file?.url || null;
+    }
+    if (!imageUrl) {
+      imageUrl = page.cover?.external?.url || page.cover?.file?.url || null;
     }
 
     const postInfo = {
