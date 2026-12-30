@@ -2,11 +2,9 @@ name: Notion to LinkedIn Auto-Publisher
 
 on:
   schedule:
-    # Exécution automatique :
-    # - Toutes les 2 heures entre 06h00 et 14h00 (06h, 08h, 10h, 12h, 14h)
-    # - Toutes les heures de 14h00 à 20h00 pour couvrir pile les posts de 15h, 17h, 18h, 19h et 20h
-    # En UTC (Paris UTC+1) : 05:00, 07:00, 09:00, 11:00, 13:00, 14:00, 15:00, 16:00, 17:00, 18:00, 19:00
-    - cron: '0 5,7,9,11,13,14,15,16,17,18,19 * * *'
+    # Exécution automatique aux créneaux fixes : 08h, 12h, 18h, 20h (Paris UTC+1)
+    # En UTC : 07:00, 11:00, 17:00, 19:00
+    - cron: '0 7,11,17,19 * * *'
   workflow_dispatch: # Permet de déclencher la publication manuellement depuis l'interface GitHub Actions
 
 concurrency:
@@ -31,7 +29,7 @@ jobs:
       - name: Exécuter le script de publication
         env:
           COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
-          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID || '346fb75f-5244-8082-abd6-ca783b5c4666' }}
-          LINKEDIN_AUTHOR_URN: ${{ secrets.LINKEDIN_AUTHOR_URN || 'urn:li:person:E0byz8Kzyo' }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          LINKEDIN_AUTHOR_URN: ${{ secrets.LINKEDIN_AUTHOR_URN }}
         run: |
           node scripts/notion-linkedin-cron.mjs
