@@ -16,6 +16,103 @@ const COMPOSIO_MCP_URL = process.env.COMPOSIO_MCP_URL || "https://connect.compos
 const COMPOSIO_API_KEY = process.env.COMPOSIO_API_KEY;
 const NOTION_DATABASE_ID = process.env.NOTION_DATABASE_ID;
 const LINKEDIN_AUTHOR_URN = process.env.LINKEDIN_AUTHOR_URN;
+const NOTIFY_EMAIL = process.env.NOTIFY_EMAIL || "fasfranck@gmail.com";
+
+function getRunUrl() {
+  const repo = process.env.GITHUB_REPOSITORY;
+  const runId = process.env.GITHUB_RUN_ID;
+  return repo && runId ? `https://github.com/${repo}/actions/runs/${runId}` : null;
+}
+
+function getParisDateParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Paris",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  return {
+    dateStr: `${map.year}-${map.month}-${map.day}`,
+    hour: parseInt(map.hour, 10),
+    timeStr: `${map.hour}:${map.minute}`
+  };
+}
+
+function unwrapNotionResults(result) {
+  if (result?.successful === false || result?.error) {
+    throw new Error(`Composio Notion query failed: ${JSON.stringify(result).slice(0, 500)}`);
+  }
+  const inner = result?.data?.results?.[0]?.response;
+  const rawResults =
+    result?.data?.data?.results ??
+    inner?.data?.data?.results ??
+    inner?.data?.results ??
+    inner?.data_preview?.data?.results ??
+    null;
+  if (!Array.isArray(rawResults)) {
+    throw new Error(`Unexpected Notion response shape from Composio: ${JSON.stringify(result).slice(0, 500)}`);
+  }
+  return rawResults;
+}
+
+async function sendNotificationEmail(subject, bodyLines) {
+  if (isDryRun) {
+    console.log(`[DRY RUN] Would send email to ${NOTIFY_EMAIL}: ${subject}`);
+    return;
+  }
+  const runUrl = getRunUrl();
+  const fullBody = [
+    ...bodyLines,
+    ...(runUrl ? ["", `Logs GitHub Actions : ${runUrl}`] : [])
+  ].join("\n");
+
+  try {
+    await callComposioTool("COMPOSIO_MULTI_EXECUTE_TOOL", {
+      sync_response_to_workbench: false,
+      thought: "Send LinkedIn auto-publisher status notification email via Gmail.",
+      tools: [
+        {
+          tool_slug: "GMAIL_SEND_EMAIL",
+          arguments: {
+            recipient_email: NOTIFY_EMAIL,
+            subject,
+            body: fullBody,
+            is_html: false
+          }
+        }
+      ]
+    });
+    console.log(`      📧 Email envoyé à ${NOTIFY_EMAIL} (${subject})`);
+  } catch (mailErr) {
+    console.warn(`      ⚠️ Impossible d'envoyer l'email de notification : ${mailErr.message}`);
+  }
+}
+
+async function hasPublishedPostToday(parisDateStr) {
+  const result = await callComposioTool("COMPOSIO_PROXY_EXECUTE", {
+    toolkit_slug: "notion",
+    method: "POST",
+    endpoint: `/v1/databases/${NOTION_DATABASE_ID}/query`,
+    parameters: [
+      { name: "Notion-Version", type: "header", value: "2022-06-28" }
+    ],
+    body: {
+      filter: {
+        and: [
+          { property: "Statut", status: { equals: "Fait" } },
+          { property: "Date de publication", date: { equals: parisDateStr } }
+        ]
+      },
+      page_size: 1
+    }
+  });
+  const rows = unwrapNotionResults(result);
+  return rows.length > 0;
+}
 
 if (!COMPOSIO_API_KEY) {
   console.error("❌ Erreur : La variable d'environnement COMPOSIO_API_KEY est requise.");
@@ -348,51 +445,104 @@ async function updateNotionPageStatus(pageId) {
 }
 
 async function run() {
+  const now = new Date();
+  const paris = getParisDateParts(now);
+
   console.log("==================================================");
   console.log("🤖 NOTION TO LINKEDIN AUTONOMOUS CLOUD CRON");
-  console.log(`Current Time (UTC): ${new Date().toISOString()}`);
+  console.log(`Current Time (UTC): ${now.toISOString()}`);
+  console.log(`Current Time (Paris): ${paris.dateStr} ${paris.timeStr}`);
+  console.log(`Notify Email: ${NOTIFY_EMAIL}`);
   console.log(`Dry Run: ${isDryRun}`);
   console.log("==================================================\n");
 
   const duePosts = await getDuePostsFromNotion();
+  let publishedThisRun = 0;
 
   if (duePosts.length === 0) {
     console.log("\n✨ No posts are due for publication at this time. All caught up!");
-    return;
-  }
-
-  console.log(`\n📌 Found ${duePosts.length} post(s) ready to publish:`);
-  for (const post of duePosts) {
-    console.log(`   - "${post.title}" (Scheduled: ${post.scheduledDate}, Image: ${post.imageUrl ? "Yes" : "None"})`);
-  }
-
-  // Publish each due post sequentially
-  for (const post of duePosts) {
-    console.log(`\n--- Processing: "${post.title}" ---`);
-
-    if (isDryRun) {
-      console.log(`[DRY RUN] Would upload image: ${post.imageUrl}`);
-      console.log(`[DRY RUN] Would publish to LinkedIn: "${post.title}"`);
-      console.log(`[DRY RUN] Would mark Notion page ${post.id} as "Fait"`);
-      continue;
+  } else {
+    console.log(`\n📌 Found ${duePosts.length} post(s) ready to publish:`);
+    for (const post of duePosts) {
+      console.log(`   - "${post.title}" (Scheduled: ${post.scheduledDate}, Image: ${post.imageUrl ? "Yes" : "None"})`);
     }
 
-    try {
-      let assetUrn = null;
-      if (post.imageUrl) {
-        try {
-          assetUrn = await uploadImageToLinkedIn(post.imageUrl);
-        } catch (imgErr) {
-          console.warn(`      ⚠️ Image upload failed: ${imgErr.message}. Skipping post to honor visual validation rule.`);
-          continue; // Honor Franck's rule: never publish with broken/changed image
-        }
+    // Publish each due post sequentially
+    for (const post of duePosts) {
+      console.log(`\n--- Processing: "${post.title}" ---`);
+
+      if (isDryRun) {
+        console.log(`[DRY RUN] Would upload image: ${post.imageUrl}`);
+        console.log(`[DRY RUN] Would publish to LinkedIn: "${post.title}"`);
+        console.log(`[DRY RUN] Would mark Notion page ${post.id} as "Fait"`);
+        continue;
       }
 
-      const { url } = await publishPostToLinkedIn(post, assetUrn);
-      await updateNotionPageStatus(post.id);
-      console.log(`✅ Successfully published "${post.title}"! -> ${url}\n`);
-    } catch (err) {
-      console.error(`❌ Failed to publish post "${post.title}":`, err.message);
+      try {
+        let assetUrn = null;
+        if (post.imageUrl) {
+          try {
+            assetUrn = await uploadImageToLinkedIn(post.imageUrl);
+          } catch (imgErr) {
+            console.warn(`      ⚠️ Image upload failed: ${imgErr.message}. Skipping post to honor visual validation rule.`);
+            await sendNotificationEmail(
+              `[LinkedIn ÉCHEC] ${post.title}`,
+              [
+                "Statut : Échec (upload d'image)",
+                `Sujet du post : ${post.title}`,
+                `Date prévue : ${post.scheduledDate}`,
+                `Erreur : ${imgErr.message}`,
+                "Le post n'a pas été publié afin de ne pas altérer son visuel."
+              ]
+            );
+            continue; // Honor Franck's rule: never publish with broken/changed image
+          }
+        }
+
+        const { url } = await publishPostToLinkedIn(post, assetUrn);
+        await updateNotionPageStatus(post.id);
+        publishedThisRun++;
+        console.log(`✅ Successfully published "${post.title}"! -> ${url}\n`);
+
+        await sendNotificationEmail(
+          `[LinkedIn OK] ${post.title}`,
+          [
+            "Statut : Publié (Fait)",
+            `Sujet du post : ${post.title}`,
+            `Date prévue : ${post.scheduledDate}`,
+            `Lien de la publication : ${url}`
+          ]
+        );
+      } catch (err) {
+        console.error(`❌ Failed to publish post "${post.title}":`, err.message);
+        await sendNotificationEmail(
+          `[LinkedIn ÉCHEC] ${post.title}`,
+          [
+            "Statut : Échec de publication",
+            `Sujet du post : ${post.title}`,
+            `Date prévue : ${post.scheduledDate}`,
+            `Erreur : ${err.message}`
+          ]
+        );
+      }
+    }
+  }
+
+  // Daily 18h check (Paris time): alert if zero post was published today
+  if (paris.hour === 18 && publishedThisRun === 0) {
+    console.log(`\n🕕 Contrôle 18h (${paris.dateStr}) : vérification qu'au moins un post est publié aujourd'hui...`);
+    const alreadyPublishedToday = await hasPublishedPostToday(paris.dateStr);
+    if (!alreadyPublishedToday) {
+      await sendNotificationEmail(
+        `[LinkedIn ALERTE 18h] Aucun post publié le ${paris.dateStr}`,
+        [
+          "Statut : Aucune publication détectée aujourd'hui",
+          `Date : ${paris.dateStr} (vérifié à ${paris.timeStr} heure de Paris)`,
+          "Aucun post n'est en statut « Fait » pour la journée d'aujourd'hui dans Notion Content Hub."
+        ]
+      );
+    } else {
+      console.log("      ✅ Au moins un post a déjà été publié aujourd'hui.");
     }
   }
 
@@ -401,7 +551,14 @@ async function run() {
   console.log("==================================================");
 }
 
-run().catch(err => {
+run().catch(async err => {
   console.error("Fatal Error:", err);
+  await sendNotificationEmail(
+    "[LinkedIn ÉCHEC] Erreur critique du cron",
+    [
+      "Statut : Échec critique du workflow",
+      `Erreur : ${err?.message || String(err)}`
+    ]
+  );
   process.exit(1);
 });
