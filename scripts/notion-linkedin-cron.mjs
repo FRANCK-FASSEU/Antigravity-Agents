@@ -109,7 +109,23 @@ async function getDuePostsFromNotion() {
     }
   });
 
-  const rawResults = result?.data?.data?.results || [];
+  if (result?.successful === false || result?.error) {
+    throw new Error(`Composio Notion query failed: ${JSON.stringify(result).slice(0, 500)}`);
+  }
+
+  // Unwrap both legacy ({ data: { data: { results } } }) and new ({ data: { results: [{ response: { data | data_preview: { data: { results } } } }] } }) envelopes
+  const inner = result?.data?.results?.[0]?.response;
+  const rawResults =
+    result?.data?.data?.results ??
+    inner?.data?.data?.results ??
+    inner?.data?.results ??
+    inner?.data_preview?.data?.results ??
+    null;
+
+  if (!Array.isArray(rawResults)) {
+    throw new Error(`Unexpected Notion response shape from Composio: ${JSON.stringify(result).slice(0, 500)}`);
+  }
+
   console.log(`      Found ${rawResults.length} pending post(s) in "À Publier".`);
 
   const now = new Date();
@@ -207,9 +223,16 @@ async function uploadImageToLinkedIn(imageUrl) {
     }
   });
 
-  const uploadMech = regResult?.data?.data?.value?.uploadMechanism?.["com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"];
+  const regInner = regResult?.data?.results?.[0]?.response;
+  const regBody =
+    regResult?.data?.data ??
+    regInner?.data?.data ??
+    regInner?.data_preview?.data ??
+    regInner?.data ??
+    null;
+  const uploadMech = regBody?.value?.uploadMechanism?.["com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest"];
   const uploadUrl = uploadMech?.uploadUrl;
-  const assetUrn = regResult?.data?.data?.value?.asset;
+  const assetUrn = regBody?.value?.asset;
 
   if (!uploadUrl || !assetUrn) {
     throw new Error(`Failed to get upload URL from LinkedIn registration: ${JSON.stringify(regResult)}`);
@@ -284,7 +307,15 @@ async function publishPostToLinkedIn(post, assetUrn = null) {
     body: payload
   });
 
-  const shareUrn = postResult?.data?.headers?.["x-restli-id"] || postResult?.data?.data?.id;
+  const postInner = postResult?.data?.results?.[0]?.response;
+  const shareUrn =
+    postResult?.data?.headers?.["x-restli-id"] ??
+    postResult?.data?.data?.id ??
+    postInner?.data?.headers?.["x-restli-id"] ??
+    postInner?.data?.data?.id ??
+    postInner?.data_preview?.headers?.["x-restli-id"] ??
+    postInner?.data_preview?.data?.id ??
+    null;
   if (!shareUrn) {
     throw new Error(`LinkedIn post failed: ${JSON.stringify(postResult)}`);
   }
